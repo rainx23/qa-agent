@@ -55,7 +55,117 @@ ORACLE = {
 }
 
 
+REVIEW_EVIDENCE = {
+    "schema_version": "3",
+    "obligation_coverage": [
+        {
+            "obligation_id": "O1",
+            "locations": [
+                {"case_id": "QA-900661-0123456789", "step": 1, "assertion_indexes": [1, 2]},
+                {"case_id": "QA-900661-0123456789", "step": 2, "assertion_indexes": [1]},
+            ],
+        },
+        {
+            "obligation_id": "O2",
+            "locations": [
+                {"case_id": "QA-900661-abcdef1234", "step": 1, "assertion_indexes": [1]},
+            ],
+        },
+    ],
+    "unresolved_impacts": [
+        {
+            "question_index": 1,
+            "affected_case_steps": [{"case_id": "QA-900661-abcdef1234", "steps": [1]}],
+            "blocked_assertions": ["空状态的具体文案"],
+        },
+    ],
+    "evidence_gaps": [
+        {
+            "description": "缺少独立的变更前基线快照，无法核对保留项",
+            "affected_case_steps": [{"case_id": "QA-900661-0123456789", "steps": [2]}],
+        },
+    ],
+}
+
+
 class ArtifactTests(unittest.TestCase):
+    def test_compact_review_evidence_reference_check_passes(self):
+        result = art.check_pair(MD, ORACLE, copy.deepcopy(REVIEW_EVIDENCE))
+        self.assertEqual(result["result"], "STRUCTURE_PASS")
+        self.assertEqual(result["semantic_review"], "NOT_AUTOMATED")
+        check = result["review_evidence_check"]
+        self.assertEqual(check["result"], "REFERENCE_PASS")
+        self.assertEqual((check["obligation_count"], check["obligation_assertion_link_count"]), (2, 4))
+        self.assertEqual((check["unresolved_impact_count"], check["evidence_gap_count"]), (1, 1))
+
+    def test_every_oracle_obligation_requires_a_real_assertion_location(self):
+        evidence = copy.deepcopy(REVIEW_EVIDENCE)
+        evidence["obligation_coverage"].pop()
+        with self.assertRaisesRegex(art.ArtifactError, "漏列 Oracle obligation.*O2"):
+            art.check_pair(MD, ORACLE, evidence)
+
+    def test_obligation_location_rejects_unknown_case_step_or_assertion(self):
+        mutations = (
+            ("case_id", "QA-900661-unknown000"),
+            ("step", 99),
+            ("assertion_indexes", [99]),
+        )
+        for key, value in mutations:
+            with self.subTest(key=key):
+                evidence = copy.deepcopy(REVIEW_EVIDENCE)
+                evidence["obligation_coverage"][0]["locations"][0][key] = value
+                with self.assertRaises(art.ArtifactError):
+                    art.check_pair(MD, ORACLE, evidence)
+
+    def test_unresolved_impact_only_lists_affected_case_steps(self):
+        evidence = copy.deepcopy(REVIEW_EVIDENCE)
+        impact = evidence["unresolved_impacts"][0]
+        self.assertEqual(len(impact["affected_case_steps"]), 1)
+        self.assertNotIn("reviewed_case_ids", impact)
+        self.assertNotIn("question", impact)
+        self.assertEqual(art.check_pair(MD, ORACLE, evidence)["review_evidence_check"]["result"],
+                         "REFERENCE_PASS")
+
+    def test_unresolved_impact_requires_blocked_assertions(self):
+        evidence = copy.deepcopy(REVIEW_EVIDENCE)
+        evidence["unresolved_impacts"][0]["blocked_assertions"] = []
+        with self.assertRaisesRegex(art.ArtifactError, "blocked_assertions 必须列出"):
+            art.check_pair(MD, ORACLE, evidence)
+
+    def test_unresolved_impact_must_reference_an_oracle_question(self):
+        evidence = copy.deepcopy(REVIEW_EVIDENCE)
+        evidence["unresolved_impacts"][0]["question_index"] = 2
+        with self.assertRaisesRegex(art.ArtifactError, "有效的 Oracle open_questions"):
+            art.check_pair(MD, ORACLE, evidence)
+
+    def test_evidence_gap_rejects_unknown_case_or_step(self):
+        evidence = copy.deepcopy(REVIEW_EVIDENCE)
+        evidence["evidence_gaps"][0]["affected_case_steps"][0]["steps"] = [99]
+        with self.assertRaisesRegex(art.ArtifactError, "有效的 Markdown 步骤"):
+            art.check_pair(MD, ORACLE, evidence)
+
+    def test_review_evidence_cli_and_optional_mode(self):
+        self.assertEqual(art.check_pair(MD, ORACLE)["result"], "STRUCTURE_PASS")
+        with tempfile.TemporaryDirectory() as tmp:
+            md = Path(tmp) / "testcases.md"
+            oracle = Path(tmp) / "oracle.json"
+            evidence = Path(tmp) / "review-evidence.json"
+            md.write_text(MD, encoding="utf-8")
+            oracle.write_text(json.dumps(ORACLE, ensure_ascii=False), encoding="utf-8")
+            evidence.write_text(json.dumps(REVIEW_EVIDENCE, ensure_ascii=False), encoding="utf-8")
+            output = io.StringIO()
+            with patch.object(art.sys, "stdout", output):
+                code = art.main([str(md), str(oracle), "--review-evidence", str(evidence)])
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(output.getvalue())["review_evidence_check"]["result"],
+                             "REFERENCE_PASS")
+            evidence.write_text("null", encoding="utf-8")
+            output = io.StringIO()
+            with patch.object(art.sys, "stdout", output):
+                self.assertEqual(art.main([str(md), str(oracle), "--review-evidence", str(evidence)]), 1)
+            self.assertEqual(json.loads(output.getvalue())["result"], "FAIL")
+
+
     def test_valid_pair_and_independent_counts(self):
         report = art.check_pair(MD, ORACLE)
         self.assertEqual((report["group_count"], report["case_count"], report["step_count"]), (2, 2, 3))
@@ -206,9 +316,13 @@ class ArtifactTests(unittest.TestCase):
             oracle = Path(tmp) / "oracle.json"
             md.write_text(MD, encoding="utf-8")
             oracle.write_text(json.dumps(ORACLE, ensure_ascii=False), encoding="utf-8")
-            self.assertEqual(art.main([str(md), str(oracle)]), 0)
+            output = io.StringIO()
+            with patch.object(art.sys, "stdout", output):
+                self.assertEqual(art.main([str(md), str(oracle)]), 0)
             oracle.write_text("not json", encoding="utf-8")
-            self.assertEqual(art.main([str(md), str(oracle)]), 1)
+            output = io.StringIO()
+            with patch.object(art.sys, "stdout", output):
+                self.assertEqual(art.main([str(md), str(oracle)]), 1)
 
 
 if __name__ == "__main__":
