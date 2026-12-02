@@ -1995,7 +1995,8 @@ class CompactTestcaseDeliveryTests(unittest.TestCase):
         oracle = {**ORACLE_ONE, "requirement": {"id": REQ_ID, "name": self.req["name"]}}
         (self.draft / "oracle.json").write_text(json.dumps(oracle, ensure_ascii=False), encoding="utf-8")
         (self.draft / "review-evidence.json").write_text(json.dumps({
-            "schema_version": "3",
+            "schema_version": "4",
+            "schema_id": "qa-agent/review-evidence/v4",
             "obligation_coverage": [{"obligation_id": "O1", "locations": [
                 {"case_id": cid, "step": 1, "assertion_indexes": [1]}]}],
             "unresolved_impacts": [], "evidence_gaps": [],
