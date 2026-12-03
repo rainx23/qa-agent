@@ -116,16 +116,74 @@ async function interact(page, plan, checkBinding) {
     }else{
       if(await present(plan.busy))stop('QUERY_ALREADY_RUNNING');
       if(!await all(plan.before))stop('QUERY_PRECONDITION_MISMATCH');
-      // Arm visibility observation before the click when actual Playwright supports it.
-      // This avoids missing a short loading state while click is resolving.
-      const watcher=visible(page,plan.busy);
-      const started=typeof watcher.waitFor==='function'
-        ? watcher.waitFor({state:'visible',timeout:left()}).then(()=>true,()=>false)
-        : null;
-      await click(await target());
-      if(started){if(!await started)stop('QUERY_START_NOT_OBSERVED');}
-      else await wait(()=>present(plan.busy),'QUERY_START_NOT_OBSERVED');
-      await wait(async()=>!await present(plan.busy)&&await all(plan.expected),'QUERY_COMPLETION_NOT_CONFIRMED');
+      const button=await target(),watcher=visible(page,plan.busy);
+      let handle,tracker;
+      try {
+        // Native CSS-only markers can be sampled in the page during the actual
+        // trusted click. Keep the locator path for non-native selectors/mocks.
+        if(plan.busy.text===undefined&&plan.busy.value===undefined&&
+           typeof page.evaluateHandle==='function'&&typeof button.elementHandle==='function'){
+          handle=await button.elementHandle({timeout:left()});
+          if(!handle)stop('CONTROL_MISSING');
+          tracker=await page.evaluateHandle(({trigger,selector,ms})=>{
+            try{document.querySelectorAll(selector);}catch{return null;}
+            if(trigger.getRootNode()!==document)return null;
+            let state='waiting',clicked=false,observer,frame,timer;
+            const visibleCount=()=>Array.from(document.querySelectorAll(selector)).filter(e=>{
+              const r=e.getBoundingClientRect(),style=getComputedStyle(e);
+              return r.width>0&&r.height>0&&style.visibility==='visible';
+            }).length;
+            const close=()=>{
+              observer?.disconnect();document.removeEventListener('click',onClick,true);
+              cancelAnimationFrame(frame);clearTimeout(timer);
+            };
+            const finish=value=>{state=value;close();};
+            const sample=()=>{
+              if(!clicked||state!=='waiting')return;
+              const n=visibleCount();
+              if(n>1)finish('ambiguous');else if(n===1)finish('started');
+            };
+            const tick=()=>{sample();if(state==='waiting')frame=requestAnimationFrame(tick);};
+            const onClick=e=>{
+              if(clicked||state!=='waiting'||!e.isTrusted||!e.composedPath().includes(trigger))return;
+              if(visibleCount())return finish('preexisting');
+              clicked=true;frame=requestAnimationFrame(tick);
+            };
+            if(visibleCount())state='preexisting';
+            else{
+              observer=new MutationObserver(sample);
+              observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true});
+              document.addEventListener('click',onClick,true);
+              timer=setTimeout(()=>finish('expired'),ms);
+            }
+            return {read:()=>state,close};
+          },{trigger:handle,selector:plan.busy.selector,ms:left()});
+          if(await tracker.evaluate(v=>v===null)){await tracker.dispose();tracker=null;}
+        }
+        if(tracker){
+          if(await tracker.evaluate(v=>v.read())==='preexisting')stop('QUERY_ALREADY_RUNNING');
+          await guard();if(!await enabled(button))stop('CONTROL_DISABLED');
+          if(!await all(plan.before))stop('QUERY_PRECONDITION_MISMATCH');
+          actions++;await handle.click({timeout:left()});
+          await wait(async()=>{
+            const state=await tracker.evaluate(v=>v.read());
+            if(state==='ambiguous')stop('AMBIGUOUS_CONTROL');
+            if(state==='preexisting')stop('QUERY_ALREADY_RUNNING');
+            return state==='started';
+          },'QUERY_START_NOT_OBSERVED');
+        }else{
+          const started=typeof watcher.waitFor==='function'
+            ? watcher.waitFor({state:'visible',timeout:left()}).then(()=>true,()=>false)
+            : null;
+          await click(button);
+          if(started){if(!await started)stop('QUERY_START_NOT_OBSERVED');}
+          else await wait(()=>present(plan.busy),'QUERY_START_NOT_OBSERVED');
+        }
+        await wait(async()=>!await present(plan.busy)&&await all(plan.expected),'QUERY_COMPLETION_NOT_CONFIRMED');
+      }finally{
+        if(tracker){await tracker.evaluate(v=>v.close()).catch(()=>{});await tracker.dispose().catch(()=>{});}
+        if(handle)await handle.dispose().catch(()=>{});
+      }
     }
     phase='verify';await guard();
     return result('READY','STATE_CONFIRMED');
