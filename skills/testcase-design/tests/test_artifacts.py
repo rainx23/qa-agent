@@ -55,7 +55,264 @@ ORACLE = {
 }
 
 
+REVIEW_EVIDENCE = {
+    "schema_version": "4",
+    "schema_id": "qa-agent/review-evidence/v4",
+    "obligation_coverage": [
+        {
+            "obligation_id": "O1",
+            "locations": [
+                {"case_id": "QA-900661-0123456789", "step": 1, "assertion_indexes": [1, 2]},
+                {"case_id": "QA-900661-0123456789", "step": 2, "assertion_indexes": [1]},
+            ],
+        },
+        {
+            "obligation_id": "O2",
+            "locations": [
+                {"case_id": "QA-900661-abcdef1234", "step": 1, "assertion_indexes": [1]},
+            ],
+        },
+    ],
+    "unresolved_impacts": [
+        {
+            "question_index": 1,
+            "affected_obligation_ids": [],
+            "case_step_impacts": [
+                {
+                    "case_id": "QA-900661-abcdef1234",
+                    "step": 1,
+                    "dependency": "该步骤查询无匹配条件；空状态文案未定，但空结果及不残留旧记录仍可验证。",
+                    "blocked_assertions": ["空状态的具体文案"],
+                    "independent_assertion_indexes": [1],
+                },
+            ],
+        },
+    ],
+    "evidence_gaps": [
+        {
+            "description": "缺少独立的变更前基线快照，无法核对保留项",
+            "affected_case_steps": [{"case_id": "QA-900661-0123456789", "steps": [2]}],
+        },
+    ],
+}
+
+
 class ArtifactTests(unittest.TestCase):
+    def test_compact_review_evidence_reference_check_passes(self):
+        result = art.check_pair(MD, ORACLE, copy.deepcopy(REVIEW_EVIDENCE))
+        self.assertEqual(result["result"], "STRUCTURE_PASS")
+        self.assertEqual(result["semantic_review"], "NOT_AUTOMATED")
+        check = result["review_evidence_check"]
+        self.assertEqual(check["result"], "REFERENCE_PASS")
+        self.assertEqual((check["obligation_count"], check["obligation_assertion_link_count"]), (2, 4))
+        self.assertEqual((check["unresolved_impact_count"], check["evidence_gap_count"]), (1, 1))
+        self.assertEqual((check["blocked_assertion_count"], check["independent_assertion_count"]), (1, 1))
+
+    def test_every_oracle_obligation_requires_a_real_assertion_location(self):
+        evidence = copy.deepcopy(REVIEW_EVIDENCE)
+        evidence["obligation_coverage"].pop()
+        with self.assertRaisesRegex(art.ArtifactError, "漏列 Oracle obligation.*O2"):
+            art.check_pair(MD, ORACLE, evidence)
+
+    def test_obligation_location_rejects_unknown_case_step_or_assertion(self):
+        mutations = (
+            ("case_id", "QA-900661-unknown000"),
+            ("step", 99),
+            ("assertion_indexes", [99]),
+        )
+        for key, value in mutations:
+            with self.subTest(key=key):
+                evidence = copy.deepcopy(REVIEW_EVIDENCE)
+                evidence["obligation_coverage"][0]["locations"][0][key] = value
+                with self.assertRaises(art.ArtifactError):
+                    art.check_pair(MD, ORACLE, evidence)
+
+    def test_unresolved_impact_records_question_obligation_and_assertion_scope(self):
+        impact = copy.deepcopy(REVIEW_EVIDENCE)["unresolved_impacts"][0]
+        self.assertEqual(impact["affected_obligation_ids"], [])
+        step_impact = impact["case_step_impacts"][0]
+        self.assertEqual((step_impact["case_id"], step_impact["step"]),
+                         ("QA-900661-abcdef1234", 1))
+        self.assertEqual(step_impact["independent_assertion_indexes"], [1])
+        self.assertEqual(step_impact["blocked_assertions"], ["空状态的具体文案"])
+        self.assertEqual(art.check_pair(MD, ORACLE, copy.deepcopy(REVIEW_EVIDENCE))
+                         ["review_evidence_check"]["result"], "REFERENCE_PASS")
+
+    def test_unresolved_impact_accepts_only_real_affected_obligations(self):
+        evidence = copy.deepcopy(REVIEW_EVIDENCE)
+        evidence["unresolved_impacts"][0]["affected_obligation_ids"] = ["O1"]
+        self.assertEqual(art.check_pair(MD, ORACLE, evidence)
+                         ["review_evidence_check"]["result"], "REFERENCE_PASS")
+        missing = copy.deepcopy(REVIEW_EVIDENCE)
+        del missing["unresolved_impacts"][0]["affected_obligation_ids"]
+        with self.assertRaisesRegex(art.ArtifactError, "缺少字段"):
+            art.check_pair(MD, ORACLE, missing)
+        for values, message in ((["O404"], "未知 Oracle obligation"), (["O1", "O1"], "重复项")):
+            invalid = copy.deepcopy(REVIEW_EVIDENCE)
+            invalid["unresolved_impacts"][0]["affected_obligation_ids"] = values
+            with self.subTest(values=values), self.assertRaisesRegex(art.ArtifactError, message):
+                art.check_pair(MD, ORACLE, invalid)
+
+    def test_unresolved_impact_requires_a_real_case_step_and_dependency(self):
+        evidence = copy.deepcopy(REVIEW_EVIDENCE)
+        evidence["unresolved_impacts"][0]["case_step_impacts"] = []
+        with self.assertRaisesRegex(art.ArtifactError, "必须列出实际受影响的 Case/Step"):
+            art.check_pair(MD, ORACLE, evidence)
+        evidence = copy.deepcopy(REVIEW_EVIDENCE)
+        evidence["unresolved_impacts"][0]["case_step_impacts"][0]["dependency"] = " "
+        with self.assertRaisesRegex(art.ArtifactError, "dependency 必须为非空字符串"):
+            art.check_pair(MD, ORACLE, evidence)
+
+    def test_unresolved_impact_requires_blocked_assertions(self):
+        evidence = copy.deepcopy(REVIEW_EVIDENCE)
+        evidence["unresolved_impacts"][0]["case_step_impacts"][0]["blocked_assertions"] = []
+        with self.assertRaisesRegex(art.ArtifactError, "blocked_assertions 必须列出"):
+            art.check_pair(MD, ORACLE, evidence)
+
+    def test_blocked_assertions_cannot_duplicate_formal_markdown_expected_text(self):
+        variants = (
+            "列表显示空结果，不保留上次记录",
+            "  列表显示空结果，\u3000不保留上次记录 ",
+        )
+        for blocked in variants:
+            with self.subTest(blocked=blocked):
+                evidence = copy.deepcopy(REVIEW_EVIDENCE)
+                evidence["unresolved_impacts"][0]["case_step_impacts"][0]["blocked_assertions"] = [blocked]
+                with self.assertRaisesRegex(art.ArtifactError, "与同一 Case 正式 Markdown 预期存在重复断言"):
+                    art.check_pair(MD, ORACLE, evidence)
+
+    def test_blocked_assertions_normalize_internal_cjk_whitespace(self):
+        markdown = MD.replace(
+            "列表显示空结果，不保留上次记录",
+            "货格 A 已锁定, 指示灯亮",
+        )
+        evidence = copy.deepcopy(REVIEW_EVIDENCE)
+        evidence["unresolved_impacts"][0]["case_step_impacts"][0]["blocked_assertions"] = [
+            "货 格 A 已锁定, 指示灯亮"
+        ]
+        with self.assertRaisesRegex(art.ArtifactError, "与同一 Case 正式 Markdown 预期存在重复断言"):
+            art.check_pair(markdown, ORACLE, evidence)
+
+    def test_blocked_assertions_cannot_duplicate_another_step_in_same_case(self):
+        marker = "## 附录：设计依据"
+        markdown = MD.replace(
+            marker,
+            "2. **操作**：再次查询\n   - **预期**：跨步骤已存在的正式断言\n\n" + marker,
+        )
+        evidence = copy.deepcopy(REVIEW_EVIDENCE)
+        evidence["unresolved_impacts"][0]["case_step_impacts"][0]["blocked_assertions"] = [
+            "跨步骤已存在的正式断言"
+        ]
+        with self.assertRaisesRegex(art.ArtifactError, "与同一 Case 正式 Markdown 预期存在重复断言"):
+            art.check_pair(markdown, ORACLE, evidence)
+
+        unrelated = copy.deepcopy(REVIEW_EVIDENCE)
+        unrelated["unresolved_impacts"][0]["case_step_impacts"][0]["blocked_assertions"] = [
+            "恢复默认范围的结果"
+        ]
+        self.assertEqual(
+            art.check_pair(MD, ORACLE, unrelated)["review_evidence_check"]["result"],
+            "REFERENCE_PASS",
+        )
+
+    def test_review_evidence_rejects_unsupported_or_retired_fields(self):
+        mutations = (
+            ("top-level facts", lambda value: value.update({"facts": []})),
+            ("top-level case_reviews", lambda value: value.update({"case_reviews": []})),
+            ("coverage step_reviews", lambda value: value["obligation_coverage"][0].update({"step_reviews": []})),
+            ("location extra", lambda value: value["obligation_coverage"][0]["locations"][0].update({"note": "extra"})),
+            ("unresolved extra", lambda value: value["unresolved_impacts"][0].update({"case_reviews": []})),
+            ("step impact extra", lambda value: value["unresolved_impacts"][0]["case_step_impacts"][0].update({"step_reviews": []})),
+            ("evidence gap extra", lambda value: value["evidence_gaps"][0].update({"facts": []})),
+            ("gap reference extra", lambda value: value["evidence_gaps"][0]["affected_case_steps"][0].update({"note": "extra"})),
+        )
+        for name, mutate in mutations:
+            with self.subTest(name=name):
+                evidence = copy.deepcopy(REVIEW_EVIDENCE)
+                mutate(evidence)
+                with self.assertRaisesRegex(art.ArtifactError, "包含不支持的字段"):
+                    art.check_pair(MD, ORACLE, evidence)
+
+    def test_incompatible_legacy_v3_review_evidence_is_not_accepted_as_v4(self):
+        evidence = copy.deepcopy(REVIEW_EVIDENCE)
+        evidence["schema_version"] = "3"
+        with self.assertRaisesRegex(art.ArtifactError, "schema_version 应为字符串 4"):
+            art.check_pair(MD, ORACLE, evidence)
+
+        legacy_shape = copy.deepcopy(REVIEW_EVIDENCE)
+        impact = legacy_shape["unresolved_impacts"][0]
+        del impact["affected_obligation_ids"]
+        del impact["case_step_impacts"]
+        impact["affected_case_steps"] = [{"case_id": "QA-900661-abcdef1234", "steps": [1]}]
+        impact["blocked_assertions"] = ["旧版未决断言"]
+        with self.assertRaisesRegex(art.ArtifactError, "缺少字段|不支持的字段"):
+            art.check_pair(MD, ORACLE, legacy_shape)
+
+
+    def test_legacy_empty_v3_cannot_be_relabelled_as_v4(self):
+        legacy_empty_v3 = copy.deepcopy(REVIEW_EVIDENCE)
+        legacy_empty_v3["schema_version"] = "4"
+        legacy_empty_v3["unresolved_impacts"] = []
+        legacy_empty_v3.pop("schema_id")
+        with self.assertRaisesRegex(art.ArtifactError, "schema_id"):
+            art.check_pair(MD, ORACLE, legacy_empty_v3)
+
+    def test_unresolved_impact_must_reference_an_oracle_question(self):
+        evidence = copy.deepcopy(REVIEW_EVIDENCE)
+        evidence["unresolved_impacts"][0]["question_index"] = 2
+        with self.assertRaisesRegex(art.ArtifactError, "有效的 Oracle open_questions"):
+            art.check_pair(MD, ORACLE, evidence)
+
+    def test_unresolved_impact_validates_case_step_and_all_remaining_assertions(self):
+        mutations = (
+            ("case_id", "QA-900661-unknown000"),
+            ("step", 99),
+            ("independent_assertion_indexes", [99]),
+            ("independent_assertion_indexes", [1, 2]),
+            ("independent_assertion_indexes", []),
+        )
+        for key, value in mutations:
+            with self.subTest(key=key, value=value):
+                evidence = copy.deepcopy(REVIEW_EVIDENCE)
+                evidence["unresolved_impacts"][0]["case_step_impacts"][0][key] = value
+                with self.assertRaises(art.ArtifactError):
+                    art.check_pair(MD, ORACLE, evidence)
+
+    def test_unresolved_impact_rejects_duplicate_case_step(self):
+        evidence = copy.deepcopy(REVIEW_EVIDENCE)
+        step_impact = copy.deepcopy(evidence["unresolved_impacts"][0]["case_step_impacts"][0])
+        evidence["unresolved_impacts"][0]["case_step_impacts"].append(step_impact)
+        with self.assertRaisesRegex(art.ArtifactError, "重复 Case/Step"):
+            art.check_pair(MD, ORACLE, evidence)
+
+    def test_evidence_gap_rejects_unknown_case_or_step(self):
+        evidence = copy.deepcopy(REVIEW_EVIDENCE)
+        evidence["evidence_gaps"][0]["affected_case_steps"][0]["steps"] = [99]
+        with self.assertRaisesRegex(art.ArtifactError, "有效的 Markdown 步骤"):
+            art.check_pair(MD, ORACLE, evidence)
+
+    def test_review_evidence_cli_and_optional_mode(self):
+        self.assertEqual(art.check_pair(MD, ORACLE)["result"], "STRUCTURE_PASS")
+        with tempfile.TemporaryDirectory() as tmp:
+            md = Path(tmp) / "testcases.md"
+            oracle = Path(tmp) / "oracle.json"
+            evidence = Path(tmp) / "review-evidence.json"
+            md.write_text(MD, encoding="utf-8")
+            oracle.write_text(json.dumps(ORACLE, ensure_ascii=False), encoding="utf-8")
+            evidence.write_text(json.dumps(REVIEW_EVIDENCE, ensure_ascii=False), encoding="utf-8")
+            output = io.StringIO()
+            with patch.object(art.sys, "stdout", output):
+                code = art.main([str(md), str(oracle), "--review-evidence", str(evidence)])
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(output.getvalue())["review_evidence_check"]["result"],
+                             "REFERENCE_PASS")
+            evidence.write_text("null", encoding="utf-8")
+            output = io.StringIO()
+            with patch.object(art.sys, "stdout", output):
+                self.assertEqual(art.main([str(md), str(oracle), "--review-evidence", str(evidence)]), 1)
+            self.assertEqual(json.loads(output.getvalue())["result"], "FAIL")
+
+
     def test_valid_pair_and_independent_counts(self):
         report = art.check_pair(MD, ORACLE)
         self.assertEqual((report["group_count"], report["case_count"], report["step_count"]), (2, 2, 3))
@@ -206,9 +463,13 @@ class ArtifactTests(unittest.TestCase):
             oracle = Path(tmp) / "oracle.json"
             md.write_text(MD, encoding="utf-8")
             oracle.write_text(json.dumps(ORACLE, ensure_ascii=False), encoding="utf-8")
-            self.assertEqual(art.main([str(md), str(oracle)]), 0)
+            output = io.StringIO()
+            with patch.object(art.sys, "stdout", output):
+                self.assertEqual(art.main([str(md), str(oracle)]), 0)
             oracle.write_text("not json", encoding="utf-8")
-            self.assertEqual(art.main([str(md), str(oracle)]), 1)
+            output = io.StringIO()
+            with patch.object(art.sys, "stdout", output):
+                self.assertEqual(art.main([str(md), str(oracle)]), 1)
 
 
 if __name__ == "__main__":

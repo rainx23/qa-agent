@@ -1928,5 +1928,163 @@ class BugReceiptArchiveTests(unittest.TestCase):
         self.assertFalse((self.root / "analysis" / self.version / "bug-submissions").exists())
 
 
+class CompactTestcaseDeliveryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.draft = self.base / "draft"
+        self.draft.mkdir()
+        self.spec_path = self.draft / "publish-spec.json"
+        self.req = {"id": REQ_ID, "name": "示例需求", "module_id": "225", "module_name": "销售结果"}
+        self.spec = {"requirement": self.req, "output_root": str(self.base / "output")}
+        self.root = self.base / "output" / "【销售结果】" / f"{REQ_ID}-示例需求"
+
+    def cli(self, command, *args):
+        import io
+        from unittest.mock import patch
+        self.spec_path.write_text(json.dumps(self.spec, ensure_ascii=False), encoding="utf-8")
+        stdout = io.StringIO()
+        with patch.object(manifest.sys, "stdout", stdout):
+            status = manifest.main([command, str(self.spec_path), *args])
+        self.assertTrue(stdout.getvalue().isascii())
+        return status, json.loads(stdout.getvalue())
+
+    def stage(self, case_id=CASE_A, markdown=MD_ONE):
+        (self.draft / "testcases.md").write_text(markdown.replace(CASE_A, case_id), encoding="utf-8")
+        (self.draft / "oracle.json").write_text(json.dumps(ORACLE_ONE, ensure_ascii=False), encoding="utf-8")
+        self.spec.update(requirement_root=str(self.root), expected_base_version=None,
+                         delivery_status="complete", created_at="2026-10-31T10:00:00+08:00")
+
+    def test_prepare_and_deliver_first_version(self):
+        status, prep = self.cli("prepare-testcases", "--count", "1")
+        self.assertEqual(status, 0)
+        self.assertEqual(prep["result"], "NO_HISTORY")
+        self.assertEqual(Path(prep["requirement_root"]), self.root)
+        self.assertFalse(self.root.exists())
+        self.stage(prep["case_ids"][0])
+        self.spec["delivery_status"] = "partial"
+        status, data = self.cli("deliver-testcases")
+        self.assertEqual(status, 0, data)
+        self.assertEqual(data["result"], "TESTCASES_DELIVERY_PASS")
+        self.assertEqual(data["delivery_status"], "partial")
+        self.assertEqual(data["stages"]["xmind"]["result"], "XMIND_READBACK_PASS")
+        self.assertEqual(data["stages"]["publish"]["result"], "MANIFEST_PUBLISH_PASS")
+        self.assertEqual(data["stages"]["validate"]["result"], "MANIFEST_HISTORY_PASS")
+        self.assertEqual(manifest.load_latest_manifest(self.root)["manifest"]["case_snapshot"][0]["case_id"], prep["case_ids"][0])
+
+    def test_utf8_request_and_review_evidence_through_real_cli(self):
+        import subprocess
+        import sys
+        self.req["name"] = "【示例】“A/B”查询"
+        self.root = self.base / "output" / "【销售结果】" / f"{REQ_ID}-【示例】“A_B”查询"
+        self.spec_path.write_text(json.dumps(self.spec, ensure_ascii=False), encoding="utf-8")
+        def invoke(command, *args):
+            process = subprocess.run(
+                [sys.executable, "-B", str(Path(manifest.__file__)),
+                 command, str(self.spec_path), *args],
+                capture_output=True, encoding="utf-8", errors="replace",
+            )
+            self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+            self.assertTrue(process.stdout.isascii())
+            return json.loads(process.stdout)
+        prep = invoke("prepare-testcases", "--count", "1")
+        self.assertEqual(Path(prep["requirement_root"]), self.root)
+        cid = prep["case_ids"][0]
+        self.stage(cid, MD_ONE.replace("示例需求", self.req["name"]))
+        oracle = {**ORACLE_ONE, "requirement": {"id": REQ_ID, "name": self.req["name"]}}
+        (self.draft / "oracle.json").write_text(json.dumps(oracle, ensure_ascii=False), encoding="utf-8")
+        (self.draft / "review-evidence.json").write_text(json.dumps({
+            "schema_version": "4",
+            "schema_id": "qa-agent/review-evidence/v4",
+            "obligation_coverage": [{"obligation_id": "O1", "locations": [
+                {"case_id": cid, "step": 1, "assertion_indexes": [1]}]}],
+            "unresolved_impacts": [], "evidence_gaps": [],
+        }), encoding="utf-8")
+        self.spec_path.write_text(json.dumps(self.spec, ensure_ascii=False), encoding="utf-8")
+        result = invoke("deliver-testcases")
+        self.assertEqual(result["stages"]["review_evidence"]["review_evidence_check"]["result"], "REFERENCE_PASS")
+        self.assertTrue(Path(result["manifest_path"]).is_file())
+        self.assertEqual(set(result["testcase_paths"]), {"markdown", "oracle", "xmind"})
+        self.assertTrue(all(Path(value).is_file() for value in result["testcase_paths"].values()))
+        saved = json.loads(Path(result["manifest_path"]).read_text(encoding="utf-8"))
+        self.assertEqual(saved["requirement"]["name"], self.req["name"])
+        self.assertEqual(len(saved["artifacts"]), 3)
+
+    def test_prepare_rejects_duplicate_roots(self):
+        self.root.mkdir(parents=True)
+        (self.root.parent.parent / "【其他模块】" / f"{REQ_ID}-另一标题").mkdir(parents=True)
+        status, result = self.cli("prepare-testcases")
+        self.assertEqual(status, 1)
+        self.assertIn("多个需求根目录", result["error"])
+
+    def test_incremental_prepare_and_delivery_preserve_first_version(self):
+        self.stage()
+        status, first = self.cli("deliver-testcases")
+        self.assertEqual(status, 0, first)
+        path = self.root / "versions" / "20261031-v1" / "manifest.json"
+        before = path.read_bytes()
+        status, prep = self.cli("prepare-testcases")
+        self.assertEqual(status, 0, prep)
+        self.assertEqual(prep["expected_base_version"], "20261031-v1")
+        self.spec["baseline_manifest"] = prep["manifest_path"]
+        status, ids = self.cli("prepare-testcases", "--count", "1")
+        self.assertEqual(status, 0, ids)
+        self.assertNotEqual(ids["case_ids"][0], CASE_A)
+        (self.draft / "testcases.xmind").unlink()
+        self.stage(markdown=MD_ONE.replace("展示匹配结果", "展示筛选后的匹配结果"))
+        self.spec.update(expected_base_version="20261031-v1",
+                         created_at="2026-10-31T10:05:00+08:00",
+                         case_changes={"updated": [CASE_A]})
+        status, second = self.cli("deliver-testcases")
+        self.assertEqual(status, 0, second)
+        self.assertEqual(second["version_id"], "20261031-v2")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_invalid_review_evidence_stops_before_xmind_and_publish(self):
+        self.stage()
+        (self.draft / "review-evidence.json").write_text("{}", encoding="utf-8")
+        status, data = self.cli("deliver-testcases")
+        self.assertEqual(status, 1)
+        self.assertEqual(data["failed_stage"], "review_evidence")
+        self.assertEqual(data["publication_state"], "NOT_STARTED")
+        self.assertFalse((self.draft / "testcases.xmind").exists())
+        self.assertFalse(self.root.exists())
+
+    def test_stale_base_fails_without_second_version(self):
+        self.stage()
+        status, first = self.cli("deliver-testcases")
+        self.assertEqual(status, 0, first)
+        status, data = self.cli("deliver-testcases")
+        self.assertEqual(status, 1)
+        self.assertEqual(data["failed_stage"], "publish")
+        self.assertEqual(data["publication_state"], "UNKNOWN")
+        self.assertEqual(manifest._version_directory_ids(self.root), {"20261031-v1"})
+
+    def test_final_validation_failure_preserves_committed_version(self):
+        from unittest.mock import patch
+        self.stage()
+        original_publish = manifest.publish_version
+        original_verify = manifest.verify_history_artifact_files
+        published = False
+        def publish(*args, **kwargs):
+            nonlocal published
+            value = original_publish(*args, **kwargs)
+            published = True
+            return value
+        def verify(*args, **kwargs):
+            if published:
+                raise manifest.ManifestError("simulated final readback failure")
+            return original_verify(*args, **kwargs)
+        with patch.object(manifest, "publish_version", side_effect=publish), patch.object(
+                manifest, "verify_history_artifact_files", side_effect=verify):
+            status, data = self.cli("deliver-testcases")
+        self.assertEqual(status, 1)
+        self.assertEqual(data["failed_stage"], "validate")
+        self.assertEqual(data["publication_state"], "PUBLISHED")
+        self.assertEqual(data["version_id"], "20261031-v1")
+        self.assertTrue((self.root / "versions" / "20261031-v1" / "manifest.json").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

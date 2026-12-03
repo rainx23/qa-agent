@@ -1973,6 +1973,124 @@ def _json_output(data: dict) -> None:
     print(json.dumps(data, ensure_ascii=True, indent=2))
 
 
+def _read_task_spec(path: Path) -> tuple[dict, dict]:
+    spec = json.loads(path.read_text(encoding="utf-8-sig"))
+    _require(isinstance(spec, dict), "任务 spec 必须为 JSON 对象")
+    req = spec.get("requirement")
+    _require(isinstance(req, dict), "任务 spec 缺少 requirement 对象")
+    requirement_directory_name(req.get("id"), req.get("name"))
+    return spec, req
+
+
+def _prepare_testcases(path: Path, count: int | None) -> dict:
+    """Resolve one archive and allocate identities without creating any files."""
+    spec, req = _read_task_spec(path)
+    rid = req["id"]
+    if "requirement_root" in spec:
+        root = Path(_nonempty(spec["requirement_root"], "requirement_root"))
+    else:
+        output = Path(_nonempty(spec.get("output_root", "output"), "output_root"))
+        candidates = sorted({
+            p for pattern in (f"{rid}-*", f"*/{rid}-*")
+            for p in output.glob(pattern) if p.is_dir()
+        })
+        _require(len(candidates) <= 1, "发现多个需求根目录，请按归档规则核对唯一根目录")
+        root = candidates[0] if candidates else output / requirement_archive_relative_path(
+            rid, req["name"], req.get("module_name")
+        )
+    _preflight_publish_module_metadata(
+        root, rid, req["name"], req.get("module_id"), req.get("module_name")
+    )
+    if spec.get("baseline_manifest") is not None:
+        _require(count is not None and "requirement_root" in spec,
+                 "按基线分配 ID 必须提供 requirement_root 和 --count")
+        used = historical_case_ids_from_manifest(root, rid, Path(
+            _nonempty(spec["baseline_manifest"], "baseline_manifest")))
+        return {"result": "CASE_IDS_GENERATED", "requirement_root": str(root),
+                "case_ids": generate_case_ids(rid, used, count)}
+    records = _read_history(root)
+    result = {"result": "NO_HISTORY", "requirement_root": str(root),
+              "expected_base_version": None, "requirement": req}
+    if records:
+        latest = records[-1]
+        _require(latest["manifest"]["requirement"]["id"] == rid, "历史需求身份不一致")
+        parsed = verify_history_case_snapshots(root, records)
+        latest = load_latest_manifest(root, verify_files=True, records=records)
+        baseline = resolve_latest_case_baseline(root, latest_record=latest, parsed_cache=parsed)
+        result.update(result="MANIFEST_BASELINE_READY",
+                      expected_base_version=latest["version_id"],
+                      manifest_path=str(latest["manifest_path"]),
+                      markdown_path=str(baseline["markdown_path"]) if baseline and baseline["markdown_path"] else None,
+                      requirement={**req, **latest["manifest"]["requirement"]},
+                      case_count=latest["manifest"]["case_count"])
+    if count is not None:
+        result["case_ids"] = generate_case_ids(rid, historical_case_ids(root, records), count)
+    return result
+
+
+def _deliver_testcases(path: Path) -> dict:
+    """Normal P1 delivery; reuse the existing validators and immutable publisher."""
+    stage = "input"
+    result = {"result": "FAIL", "publication_state": "NOT_STARTED", "stages": {}}
+    try:
+        spec, req = _read_task_spec(path)
+        root = Path(_nonempty(spec.get("requirement_root"), "requirement_root"))
+        _require("expected_base_version" in spec, "必须显式声明 expected_base_version")
+        _require(spec.get("delivery_status") in ("complete", "partial"), "必须显式声明 delivery_status")
+        _require(not any(k in spec for k in ("artifacts", "retire_artifacts")),
+                 "简化交付仅用于有效用例三件套；通用产物或全部退役使用原 publish")
+        draft = path.parent
+        _require(root.resolve() not in (draft.resolve(), *draft.resolve().parents),
+                 "正式需求根目录不能作为临时交付工作区")
+        md, oracle, xm = (draft / name for name in ("testcases.md", "oracle.json", "testcases.xmind"))
+        evidence = draft / "review-evidence.json"
+        markdown = md.read_text(encoding="utf-8-sig")
+        if evidence.exists():
+            stage = "review_evidence"
+            proof = json.loads(evidence.read_text(encoding="utf-8-sig"))
+            _require(isinstance(proof, dict), "review-evidence 顶层必须为 JSON 对象")
+            result["stages"][stage] = artifacts.check_pair(
+                markdown, json.loads(oracle.read_text(encoding="utf-8-sig")), proof
+            )
+        stage = "xmind"
+        result["stages"][stage] = (
+            xmind.verify_xmind(artifacts.parse_markdown(markdown), xm)
+            if xm.exists() else xmind.export_xmind(markdown, xm)
+        )
+        stage = "publish"
+        result["publication_state"] = "UNKNOWN"
+        published = publish_version(
+            root, req["id"], req["name"],
+            [{"category": "testcases", "role": role, "path": f"testcases/{file.name}",
+              "source_path": str(file.resolve())}
+             for role, file in (("markdown", md), ("oracle", oracle), ("xmind", xm))],
+            spec["delivery_status"], spec.get("case_changes"), spec.get("lineage"),
+            created_at=spec.get("created_at"), expected_base_version=spec["expected_base_version"],
+            module_id=req.get("module_id"), module_name=req.get("module_name"),
+        )
+        data = published["manifest"]
+        result.update(publication_state="PUBLISHED", version_id=published["version_id"],
+                      requirement_root=str(root.resolve()), version_path=published["version_path"],
+                      manifest_path=str(_manifest_path_for_version(root, published["version_id"]).resolve()),
+                      delivery_status=data["delivery_status"], case_count=data["case_count"],
+                      artifact_count=len(data["artifacts"]),
+                      testcase_paths={a["role"]: str((root / a["path"]).resolve())
+                                      for a in data["artifacts"] if a["category"] == "testcases"})
+        result["stages"][stage] = {"result": published["result"], "validation": data["validation"]}
+        stage = "validate"
+        records = _read_history(root)
+        files = verify_history_artifact_files(root, records)
+        verify_history_case_snapshots(root, records)
+        _require(bool(records) and records[-1]["version_id"] == published["version_id"],
+                 "发布后最新版本已变化，请核对现场，不重复发布")
+        result["stages"][stage] = {"result": "MANIFEST_HISTORY_PASS",
+                                   "version_count": len(records), "historical_artifact_file_count": files}
+        result["result"] = "TESTCASES_DELIVERY_PASS"
+    except (ManifestError, artifacts.ArtifactError, OSError, UnicodeError, ValueError) as exc:
+        result.update(failed_stage=stage, error=str(exc))
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="P1 case identity and Manifest history")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -2008,6 +2126,12 @@ def main(argv: list[str] | None = None) -> int:
     publish_parser.add_argument("requirement_root", type=Path)
     publish_parser.add_argument("spec", type=Path)
 
+    prepare_parser = sub.add_parser("prepare-testcases", help="Resolve archive/baseline and optional IDs from UTF-8 JSON")
+    prepare_parser.add_argument("spec", type=Path)
+    prepare_parser.add_argument("--count", type=int)
+    deliver_parser = sub.add_parser("deliver-testcases", help="Generate XMind, publish and validate P1 drafts beside UTF-8 JSON")
+    deliver_parser.add_argument("spec", type=Path)
+
     bug_receipt_parser = sub.add_parser(
         "register-bug-receipt",
         help="Register one confirmed successful ZenTao Bug receipt in the latest Manifest",
@@ -2018,6 +2142,13 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     try:
+        if args.command == "prepare-testcases":
+            _json_output(_prepare_testcases(args.spec, args.count))
+            return 0
+        if args.command == "deliver-testcases":
+            result = _deliver_testcases(args.spec)
+            _json_output(result)
+            return 0 if result["result"] == "TESTCASES_DELIVERY_PASS" else 1
         if args.command == "directory-name":
             module_id = _nonempty(str(args.module_id), "requirement.module_id")
             _require(
