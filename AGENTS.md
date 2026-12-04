@@ -17,6 +17,7 @@
 - `skills/sql-design/SKILL.md`：P3 独立 SQL 设计入口；按需加载 `skills/sql-design/references/sql-design-guidelines.md`。
 - `skills/knowledge-management/SKILL.md`：P4 统一入口，按任务只读检索或执行用户已授权的知识增量维护；不是 P1/P2/P3 前置步骤。
 - `skills/api-autotesting/SKILL.md`：**P5 独立接口自动化入口**；用户明确要求新增接口自动化、存量接口首次初始化、增量更新或回归保护时加载。由 Skill 识别接口生命周期及一期/二期目标；P1/P2/P3/P4 仅作按需辅助输入，不设为强制前置。
+- `skills/ui-automation/SKILL.md`：独立 UI 自动化试用入口，仅在用户明确要求 UI 自动化、真实页面执行或本能力续测时加载，遵守真实环境准入；不改变 P1–P5 的现有触发条件。
 - `skills/knowledge-management/references/knowledge-update.md`：P4 第二批知识发现与安全增量维护规则，只有明确知识写入意图时由 P4 入口加载。
 - `skills/knowledge-management/references/knowledge-freshness.md`：P4 第三批源码 SHA/DEV 配置与冲突按需复核；仅相关证据确需核对时加载，不设每次必查。
 - `skills/code-impact-analysis/references/report-format.md`：P2 统一分析报告、业务核对矩阵、证据索引及人工核对规范。
