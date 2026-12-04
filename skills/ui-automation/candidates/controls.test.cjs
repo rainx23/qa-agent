@@ -65,3 +65,24 @@ test('multi-select toggle refuses unknown single-select mode',async()=>{
  const f=fixture();const r=await f.run({kind:'toggle',target:{selector:'#select'},popup:{selector:'#popup'},option:{selector:'.multi-option',text:'Land'},selected:true});
  assert.equal(r.reason,'INVALID_TOGGLE');assert.equal(f.stat().clicks,0);
 });
+
+
+test('return uses unique structural target and confirms departure plus destination',async()=>{const f=fixture();f.result.text='Detail';f.dismiss.click=()=>{f.dlg.visible=false;f.result.text='List'};const p={kind:'return',scope:'#dialog',departure:{selector:'#dialog'},target:{selector:'.dismiss'},expected:[{selector:'#result',text:'List'}]};assert.equal((await f.run(p)).reason,'STATE_CONFIRMED');assert.equal((await f.run(p)).reason,'RETURN_SOURCE_MISSING');assert.equal(f.stat().clicks,1);});
+test('return does not treat departure alone as destination',async()=>{const f=fixture();const p={kind:'return',scope:'#dialog',departure:{selector:'#dialog'},target:{selector:'.dismiss'},expected:[{selector:'#result',text:'List'}]};assert.equal((await f.run(p)).reason,'RETURN_NOT_CONFIRMED');assert.equal(f.stat().clicks,1);});
+test('activation verifies independent tab state',async()=>{
+ const f=fixture();f.result.text='Old';f.query.click=()=>{f.result.text='Selected'};
+ const plan={kind:'activate',target:{selector:'#query',text:'Search'},expected:[{selector:'#result',text:'Selected'}]};
+ assert.equal((await f.run(plan)).reason,'STATE_CONFIRMED');
+ assert.equal((await f.run(plan)).reason,'ALREADY_SET');
+ assert.equal(f.stat().clicks,1);
+});
+test('activation without independent result fails after one click',async()=>{
+ const f=fixture();
+ const r=await f.run({kind:'activate',target:{selector:'#query',text:'Search'},expected:[{selector:'#result',text:'Other'}]});
+ assert.equal(r.reason,'ACTIVATION_NOT_CONFIRMED');assert.equal(f.stat().clicks,1);
+});
+test('activation refuses disabled control',async()=>{
+ const f=fixture();f.query.enabled=false;
+ const r=await f.run({kind:'activate',target:{selector:'#query',text:'Search'},expected:[{selector:'#result',text:'Other'}]});
+ assert.equal(r.reason,'CONTROL_DISABLED');assert.equal(f.stat().clicks,0);
+});

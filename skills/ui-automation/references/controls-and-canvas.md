@@ -5,8 +5,9 @@
 
 - control-probe: selectors 为有限的控件结构选择器列表，只返回可见数量及必要结构。实际值只对明确获准的环境/筛选控件按预期匹配。
 - interact: plan 包含 kind、scope、target（selector，可选精确 text）、pageMarkers、timeoutMs。fill/date 使用 value 与可选 commit（blur/Enter/Tab），只支持可编辑日期；只读日期使用 open/select 的可见日期面板快捷项与独立起止值。任意日历范围需另行验证，不能强制赋值。
+- activate: 用于普通业务 Tab 等明确的临时状态切换，target 需精确 text，expected 需独立激活/结果标记；已有预期状态零操作，否则仅点击一次并回读。未取得预期状态即 BLOCKED，不作为持久化设置操作。
 - open/select: popup 必须准确唯一；已有 popup 需 popupOwner 证明归属，select 需要精确 option 与非空 expected markers。通过独立条件行和操作符/取值结构区分，不按第一个/最后一个下拉盲选。禁用项拒绝点击。
-- close: scope 与 popup.selector 一致，popupTitle 为弹窗内精确标题选择器和 text，target 为该弹窗的无持久化关闭/取消按钮。只有目标关闭后才 READY；不关闭其他弹层。
+- close: scope 与 popup.selector 一致，popupTitle 为弹窗内精确标题选择器和 text，target 默认仅为该弹窗无持久化关闭/取消按钮；灰度需求测试范围内展示配置保存或重置默认授权（跨需求，无需重复询问），且已确认该按钮实际关闭当前弹窗时，可复用同一唯一目标点击及关闭回读机制，必须追加独立的表格配置/渲染结果核对，关闭回执不代表保存或重置业务成功。不得以此扩展未获授权操作。只有目标关闭后才 READY；不关闭其他弹层。
 - query: 明确 target.text、before（筛选预期）、busy（可观测的加载开始/结束标识）、expected（结果区域状态）；标准 CSS 加载标记（普通文档 DOM、无额外 text/value）在真实可信点击前设置短生命周期 MutationObserver，并辅以页面帧检查；只记录目标点击后的唯一可见加载开始，结束时清理监听。非原生选择器及其他不适用路径仍使用既有定位器等待；不能保证捕获同一 JS 任务内瞬时消失的状态。未观察开始/完成即 BLOCKED，不自动重复查询。READY 只代表操作状态，不证明业务数据正确。若加载标识不可靠，定向寻找可信证据；不要靠固定 sleep 或已有表格断言成功。
 - canvas-probe: plan.scope、canvas、pageMarkers、labels（最多12个已知表头）、scan（布尔）。仅在唯一可见画布内检查几何与明确允许的 columns/column 元数据，scan=true 时本地计算像素线候选。返回几何、匹配数量、候选边界，不返回像素、原始表头列表、行值或应用状态。几何候选不能证明列/行定位、可点单元格或下钻。按下节约定使用已验证的原生/自绘滚动、明确行身份与链接点击路径；不输出业务数据值，严禁盲选或直接拼路由。
 - reload-capability: 仅 name=navigation/controls/canvas + 工程固定文件的实际 SHA256。修改可信候选并通过相关回归后，在原已绑定会话显式加载；匹配失败/无效导出不替换现有函数、不重连。禁止任意路径/代码、未经验证的模块或利用该入口绕过授权。session 本体修改需下一正常批次，不自动重建。
@@ -50,3 +51,58 @@
 ## 阶段工程回归
 
 - 2026-12-03 完整 UI 工程回归 119/119（含 2 项独立 Chromium 合成集成），无失败、无跳过。短加载 10ms 的旧轮询漏捕在合成场景复现并修复；无开始、无预期结果、多加载标记均正确拒绝。既有真实查询生命周期证据来自整改前版本，新监听路径尚未在真实 ERP 复验；下一次正常业务测试按已验证实际标记复用并确认。
+
+## 表头工具探索候选（B7）
+
+- `canvas-probe` 的 `plan.headerTool` 支持精确列名 `label`、操作方向 `tooltip`（展开/收起）、`click:false` 只读定位；`click:true` 必须提供同序的独立 `before`、`expected` 列标签及匹配数量（每项 `{label,count}`，count为0或1），核对唯一热区、可见性、实际鼠标命中和操作后列状态。不直接执行内部事件处理器；缺唯一语义证据则不点击。
+- 对现场发现的无标准Tooltip变体，可在明确列折叠配置及唯一、非查询/排序/持久化的折叠切换节点证据成立时显式使用 `allowCollapseMetadata:true`。实际点击前同时要求父列保持存在、目标列变化与展开/收起方向一致；真实鼠标命中再次确认。仅使用限定的UI结构和函数语义布尔匹配，不返回函数原文、业务列键或业务数据，不作为通用权限保证或任意执行机制。
+- 标准及无Tooltip变体已取得独立 Chromium 合成集成证据；无Tooltip变体在一个真实页面实际展开、切换后列回读、收起通过。跨模块及其他定制变体仍待实际验证；不把显示状态证据扩大为数值、默认设置、完整业务或D13通过。
+
+## 临时设置排序与表格列组核对候选（C3）
+
+- `interact` 的 `kind:reorder` 用于明确临时设置弹窗内直接同级列表项相邻拖动。`scope` 与 `popup.selector` 一致、`popupTitle` 精确、`list` 唯一；`itemSelector` 为直接子项CSS、`labelSelector` 为项内唯一标签CSS、`target.selector` 为稳定精确源项，`pageMarkers` 确认页面。`probeOnly:true` 只返回0基可排序项位置及数量；`probeOnly:false` 必须传先前实测 `fromIndex` 与 `direction`（-1上移、1下移）。仅在唯一、安全、非输入/按钮的源行热区真实鼠标拖动，核对全部项顺序和勾选状态，不保存、不重置、不输出原始标签列表。拒绝歧义、边界、前置变化、不可安全命中或未达预期；不自动重试。仅相邻同级、当前已确认临时设置场景；不支持跨列表、任意级拖动或持久配置授权。取消后可重新打开，以只读位置回读独立核对恢复。
+- `canvas-probe` 的 `op:rendered,scan:false,columnGroup:{parent,visibleChildren,configuredCount}` 用于展开前后指定组归属和相邻关系，只读且不与操作/滚动/单元格混用。`parent`、`visibleChildren` 是调用者提供的准确标签，`configuredCount` 是独立已知完整组数量。返回父索引、配置数量、已渲染组成员数、已知子列索引、`uniqueChildren`、`membership`、`adjacent`，不返回业务键或业务数据。`COLUMN_GROUP_OBSERVED` 仅表示读回完成，必须独立判断布尔字段及其他预期（如隐藏项、相对顺序）；不是自动业务PASS。折叠时传空可见子列，空组的相邻为真不代表已验证展开相邻。
+- 以上两项已取得定向工程和一个真实业务场景证据；排序保存/应用和跨模块复用仍未验收。展开/收起、列组归属、排序、列宽、漏斗、固定列、分页、勾选等统一按表格公共候选维护，现有能力直接复用，缺失的随真实需求最小补齐，不为特定业务复制JS。
+
+## 高频公共控件候选（B8）
+
+- 字段搜索复用 `interact.kind=fill`，传入已确认的面板作用域、搜索框、精确字段名；填充值回读只是操作回执，另以对应唯一字段的高亮/定位标记确认搜索结果，不要求新搜索JS。
+- 分页复用 `activate`，在唯一分页器内用目标页码定位，独立预期为该页码实际激活，另检查上一页/下一页边界与结果区域。页码变化不代表数据已正确加载；若需求要求核对结果，需另取可信加载/数据证据。每页条数使用既有open/select，先读取实际可选项，不臆造选项。
+- `interact.kind=check` 支持唯一可见原生checkbox或与唯一原生checkbox关联的label。字段勾选、固定列勾选、全选分别精确定位，不能把同一行多个checkbox当作同一控件。plan含scope、target、pageMarkers、probeOnly；弹窗可指定popup与popupTitle并核对归属。probeOnly=true仅回读checked/indeterminate/disabled；false时提供selected布尔及可选before布尔，单次真实点击并独立回读原生状态，禁用、歧义、状态变化拒绝。子项联动、表格实际固定和持久化配置需追加独立断言，不能仅凭勾选状态判业务PASS。
+- `canvas-probe` 复用headerTool：`kind:resize,label,click:false` 获取目标非固定叶列宽度和合法拖动区间；click:true另提供beforeWidth/expectedWidth（整数，>=40，单次变化不超过120px）。已确认组件归属、列完整可见、实际右边界、真实鼠标移入后唯一resize handle及其列身份/几何匹配，才执行一次物理拖动；以实际渲染列宽回读确认。无匹配、遮挡、禁用、范围外、布局变化或结果未确认均不盲拖。恢复以反向真实拖动并回读核实。
+- `headerTool.kind=sort/filter` 复用已确认表头定位、事件板和真实hover命中。sort识别标准$sortable且无独立点击处理器，回读目标列排序标记none/other/asc/desc；click:true明确beforeState与expectedState（asc/desc）。filter识别标准$query且无独立点击处理器，回读目标列所属popover closed/open/other；click:true要求closed→open及唯一可见popupSelector作为独立弹层证据。仅已支持的组件状态契约；不调用内部事件，不读取原始筛选值/业务行，不替代筛选结果、数据顺序或业务断言。弹层选项、确认与重置应按实际控件继续自主探查。排序后表头重绘期间只读重新定位，不重复点击。未知动作先对账。
+- 本批单一真实页面证据：字段搜索定位、字段与固定列复选框分别切换恢复、页码往返、列宽拖动往返、排序降/升状态、漏斗打开与返回页面后关闭。每页条数仅一个选项，未切换；固定列未应用；排序取消按钮、筛选生效/清空、其他表格/设置能力仍待实证。通用JS候选尚待跨模块验证，不将上述操作回执升格为业务PASS。
+
+## B8 第二批：筛选提交、固定列与勾选联动
+
+- `headerTool.kind=filter`：沿用目标列及所属事件板校验。只读 `click:false,readStateOnly:true,filterExpected:{empty:true}` 核对已应用条件为空；数值区间核对传 `filterExpected:{fields:[{field,range:[lower,upper]}]}`，field为调用者从已知筛选配置确认的字段，null表示值本身为区间；range仅接受有限长度的测试数字字符串或空字符串。只返回empty/matches布尔，不返回原值、其他字段或业务行。空条件与指定区间匹配不代表业务数据筛选正确。
+- 漏斗提交/重置：先确认目标列弹层open及唯一弹层，已知输入范围与控件可复用fill。随后 `click:true,beforeState:"open",expectedState:"closed",popupSelector,popupAction:{selector},filterExpected`；实际唯一可见启用按钮，操作后确认目标弹层关闭及独立指定条件匹配。不把关闭弹层当作筛选成功，不盲重试。只支持已证实的目标列popover及当前查询状态契约；指定字段匹配不代表未指定条件无变化。
+- 横向/纵向自绘滚动：正常hover不成功时，在同一已确认事件板内有限备选点上检查elementFromPoint，仅允许事件板自身或已定义空slot容器，真实移动后再次核验且布局/绑定稳定，才执行一次wheel；全部点遮挡则零动作阻断。合成证据覆盖中心遮挡成功、全遮挡拒绝。真实页面已验证横向200px往返。
+- 固定列：复用精确check、应用后渲染布局及目标表头定位、横向滚动；独立检查目标宽度、固定区变化、滚动偏移和同一目标表头位置。原设置反向操作并应用后回读。仅固定区增宽不证明目标列固定；无目标位置或其他证据时保留缺口。已获得左固定列真实应用、滚动位置不变、重开标记及取消固定证据；未完成全部固定布局或像素级业务单元格核验。
+- 个性设置父子联动及全选：复用check及control-probe，选择唯一已确认父项、子项与全选控制，分别核对子项总数/选中数、父项视觉半选和禁用状态；Element UI视觉半选不能仅靠原生indeterminate字段。探查任务可对确认结构的可见字段组做临时抽样，业务测试必须明确目标字段。全选/取消后不保存时，重新打开独立核对恢复范围，不把选中数量相同当作全量字段状态完全一致。真实一组5子项及33个可操作可见字段已验证。
+
+## B8 第三批：表格选择和候选收尾
+
+- `canvas-probe` 的 `op:rendered,scan:false,capabilityProbe:true` 回读实际selection列数量与调用者指定标签的tooltip配置匹配数量，不返回原始列键或行值。无DOM复选框不等于无Canvas勾选列。
+- `selection:{mode:"state",click:false}` 回读当前选中数、当前已载入页行数、全选状态；需要唯一实际事件板wheelSelector。mode=row仅显式sample:true工程临时抽样，不能替代具体业务行身份；mode=all指当前已载入页。click:true提供独立beforeCount和selected；唯一selection列、标准处理器身份、几何及真实鼠标命中确认后单次点击，独立回读目标状态与数量。全选从0项开始、全不选从当前页全选开始；不触发下游操作。200行真实页面往返通过；新版journal分类及防重放合成通过，真实关联待D。
+- `cellTooltip:{sample:true,hover:false}` 在明确label或有限可见列内寻找实际渲染提示节点；hover:true另需popupSelector。物理悬浮后核对同一列、行索引、几何、内部提示匹配和唯一可见弹层，只返回布尔，不输出提示文本。仅工程抽样与节点tooltip候选，不能代替指定业务行或内容断言；合成通过，两个真实页面无匹配样本。按需求再探查其他变体。
+- 排序取消入口与多页大小选项当前无实证；已有排序/下拉原语继续复用，后续按需验证，不猜测点击或内部改状态。导出按用户要求不主动探查；正式用例无实际权限时BLOCKED并继续。
+
+## 下钻返回候选
+- `interact.kind=return`：`scope`和`departure.selector`一致，指定唯一出发容器；`target.selector`定位其中唯一真实返回控件，`expected`为返回后独立目标标记。要求出发标记消失且目标标记出现，不因点击完成即判业务通过；随后按需求回读原表结构、筛选和维度。出发不存在不重复点击。
+- 实际灰度页面已验证由下钻明细返回原列表的候选操作；实际控件定位优先复用本地 control recipes 或在当前页面有界探查，不依赖固定业务名称或特定行。返回后独立回读列表、相关列及必要前置状态；单页面验证不代表跨模块适用。
+
+## OPT-01~05 公共能力差距补充
+
+统一复用interact及原任务日志，不另建执行器；操作状态READY不等于业务用例PASS。
+
+- 瞬时提示：kind=notice，scope及target为唯一真实DOM触发控件，notice={selector:原生CSS提示节点选择器,text:独立预期准确文案}，可附expected页面状态。操作前安装同文档有限监听、拒绝已存在提示，真实可信点击后匹配准确文案（仅规范空白），返回noticeSeen/matches布尔；成功、异常、超时清理观察器。先后出现不代表任意异步事件必然因果；不输出实际提示原文或其他提示。当前真实DOM重置提示通过；Canvas点击、跨文档跳转需另行验证，不宣称已覆盖。
+- 查询条件：优先组合已有fill/select/toggle/check，按实际字段容器确认操作符与值的不同控件；kind=options需唯一已确认弹层scope/popup、popupOwner、options（至多32个{selector,text,selected,disabled}），本地精确匹配，只返回count/matchedCount/matches。optionList可要求完整可见列表匹配（所有options selector与该列表一致、不可重复）；虚拟列表的可见子集不等于全部选项。kind=assert使用expected及可选absent标记核对已选标签、输入值、清空后的实际状态，返回matches，不输出输入值。上述均为零动作回读，业务断言需独立预期。复杂多选控件实测未确认弹层打开；操作符复合组合、远程搜索、全选及普通比较型漏斗仍须真实场景验证，不将范围漏斗或合成选项状态当作全量支持。
+- 日期面板：kind=calendar，scope=popup.selector，popupOwner验证当前实际日期控件及起止面板。calendar含yearSelector/monthSelector（独立年月标记，当前支持中文“年/月”）、month=YYYY-MM、mode=navigate时toMonth及目标按钮（单步月/年差），mode=pick时day及dayTextSelector（直接日数字文本节点）。只接受当月可用TD，排除前后月、禁用及农历文本；expected核对年月、起止面板、实际输入值，absent可核对面板已关闭。通过多条独立回执组合范围选择，真实跨月及原值恢复通过；跨年及不同日期模式仍待实证。
+- Hover菜单：在既有open/select/toggle支持triggerMode=hover，使用真实Playwright hover而非派发伪事件，弹层及已开启归属检查保持不变；选择后必须回读独立预期。仅合成真实鼠标触发通过；当前环节下拉实测不出现预期弹层，不当作所有菜单支持。不要盲hover/click循环。
+- 多层弹窗：既有close可选layer={selector:同层弹窗容器CSS,remaining:[必须保留的底层标记]}；只允许同一父容器中唯一最高z-index且标题明确的目标，实际点击确定的关闭/取消按钮，并确认本层关闭、底层仍存在。层级歧义、其他堆叠上下文或未知确认内容时拒绝；不自动确认、关闭所有弹窗。合成验证通过，真实多层样本未确认。
+- 新结果字段matchedCount/noticeSeen已纳入receipt-evidence白名单；已运行会话中的旧投影不补写，历史实际回执及投影差异独立保存。命令参数/页面原文不归档。导出不在本专项。
+
+## 结构探针输出边界（D13本地整改）
+
+probe/control-probe仅返回固定公共标签、明确公共控件class匹配及必要数量/布尔值。未知自定义标签归为other，未知class不返回。需要业务专用定位时依靠已知源码、实际模块容器与定向匹配，不扩大为原始DOM/class枚举。该限制与真实Page绑定、运行态回执投影配合，减少正常固定入口的泄漏；不构成通用脚本、浏览器级访问或客户端权限隔离。D13端到端仍需实际独立验收。

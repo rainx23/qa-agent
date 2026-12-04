@@ -1,0 +1,55 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const {resolveChromium}=require('../tools/session-cli.cjs');
+const {createSession}=require('../tools/session.cjs');
+test('isolated Chromium: explore rendered header tool, click once, observe actual leaf columns, collapse and refuse ambiguous targets',{timeout:30000},async()=>{
+ const browser=await resolveChromium().launch({channel:'chrome',headless:true});
+ let session;
+ try{
+  const context=await browser.newContext(),page=await context.newPage(),origin='https://header-tool.invalid';
+  await context.route(origin+'/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><div id="env">Test</div><div id="identity">Tester</div><h1 id="page">Module</h1><div id="table" style="position:relative;width:300px;height:100px"><canvas width="300" height="100" style="display:block"></canvas><div id="board" style="position:absolute;inset:0"></div></div>'}));
+  await page.goto(origin);
+  await page.locator('#table').evaluate(e=>{
+    const canvas=e.querySelector('canvas'),board=e.querySelector('#board');
+    const operate={$refs:{board},currentCellInfo:null,colIsDown:false};
+    const vm={$refs:{canvas,operate},wrapperWidth:300,contentWidth:300,scrollX:0,scrollY:0,maxScrollWidth:0,maxScrollHeight:0,fixedLeftWidth:0,fixedRightWidth:0,headerHeight:20,rowHeight:20,bodyHeight:80,style:{padding:4},bodyColumns:[],headerColumnsByFixed:{left:[],center:[],right:[]},headerCellInfo:{}};
+    const a={label:'Group',key:'group',width:150,_left:0,_top:0,_height:20},b={label:'Total',key:'total',width:150,_left:150,_top:0,_height:20},c={label:'Detail',key:'detail',width:100,_left:300,_top:0,_height:20};
+    let expanded=false;let clicks=0;let noTooltip=false;
+    const onClick=()=>{};const toggleCollapse=function toggleCollapse(){};
+    const paint=()=>{vm.bodyColumns=expanded?[a,b,c]:[a,b];vm.headerColumnsByFixed.center=vm.bodyColumns;vm.contentWidth=expanded?400:300;vm.maxScrollWidth=expanded?100:0;vm.headerCellInfo={total:[{x:25,y:3,width:14,height:14,...(noTooltip?{style:{cursor:'pointer'}}:{tooltip:{content:expanded?'收起':'展开'}}),on:{'click.stop':noTooltip?toggleCollapse:onClick}}]};};
+    paint();e.__vue__=vm;
+    Object.defineProperty(vm,'data',{get(){throw Error('PRIVATE_ROW_READ_FORBIDDEN');}});
+    board.addEventListener('mousemove',ev=>{const rect=board.getBoundingClientRect(),x=ev.clientX-rect.left,y=ev.clientY-rect.top,t=vm.headerCellInfo.total[0];operate.currentCellInfo=x>179&&x<=193&&y>3&&y<=17?{box:'head',col:b,target:{...t,x:179,y:3}}:null;});
+    board.addEventListener('click',ev=>{if(ev.isTrusted&&operate.currentCellInfo){clicks++;expanded=!expanded;paint();}});
+    e.getClicks=()=>clicks;e.useMetadata=()=>{noTooltip=true;b.collapseCols=['detail'];paint();};
+  });
+  session=createSession({connect:async()=>browser});await session.start();
+  assert.equal((await session.command({action:'bind',binding:{origin,environment:{selector:'#env',text:'Test'},identity:{selector:'#identity',text:'Tester'}}})).reason,'TARGET_BOUND');
+  const plan={scope:'#table',canvas:'canvas',pageMarkers:[{selector:'#page',text:'Module'}],labels:['Total','Detail'],scan:false,op:'rendered',wheelSelector:'#board'};
+  const call=headerTool=>session.command({action:'canvas-probe',plan:{...plan,headerTool}});
+  const before=[{label:'Total',count:1},{label:'Detail',count:0}],after=[{label:'Total',count:1},{label:'Detail',count:1}];
+  let r=await call({label:'Total',tooltip:'展开',click:false});
+  assert.equal(r.reason,'HEADER_TOOL_CONFIRMED');assert.equal(r.canvas.actions,0);
+  r=await call({label:'Total',tooltip:'收起',click:false});assert.equal(r.reason,'HEADER_TOOL_NOT_UNIQUE');
+  r=await call({label:'Total',tooltip:'展开',click:true,before,expected:after});
+  assert.equal(r.reason,'HEADER_TOGGLE_CONFIRMED');assert.equal(r.canvas.actions,1);
+  assert.equal(await page.locator('#table').evaluate(e=>e.getClicks()),1);
+  r=await call({label:'Total',tooltip:'展开',click:true,before,expected:after});
+  assert.equal(r.reason,'HEADER_EXPECTED_ALREADY_PRESENT');assert.equal(r.canvas.actions,0);
+  r=await call({label:'Total',tooltip:'收起',click:true,before:after,expected:before});
+  assert.equal(r.reason,'HEADER_TOGGLE_CONFIRMED');assert.equal(r.canvas.actions,1);
+  await page.locator('#table').evaluate(e=>{const v=e.__vue__;v.headerCellInfo.total.push({...v.headerCellInfo.total[0]});});
+  r=await call({label:'Total',tooltip:'展开',click:true,before,expected:after});
+  assert.equal(r.reason,'HEADER_TOOL_NOT_UNIQUE');assert.equal(r.canvas.actions,0);
+  assert.equal(await page.locator('#table').evaluate(e=>e.getClicks()),2);
+  await page.locator('#table').evaluate(e=>e.useMetadata());
+  r=await call({label:'Total',tooltip:'展开',click:false});assert.equal(r.reason,'HEADER_TOOL_NOT_UNIQUE');
+  r=await call({label:'Total',tooltip:'展开',click:false,allowCollapseMetadata:true});assert.equal(r.canvas.semanticMatch,'COLLAPSE_METADATA',JSON.stringify(r));
+  r=await call({label:'Total',tooltip:'收起',click:true,allowCollapseMetadata:true,before,expected:after});assert.equal(r.reason,'INVALID_HEADER_TOOL_DIRECTION');
+  r=await call({label:'Total',tooltip:'展开',click:true,allowCollapseMetadata:true,before,expected:after});assert.equal(r.reason,'HEADER_TOGGLE_CONFIRMED');assert.equal(r.canvas.semanticMatch,'COLLAPSE_METADATA',JSON.stringify(r));
+  r=await call({label:'Total',tooltip:'收起',click:true,allowCollapseMetadata:true,before:after,expected:before});assert.equal(r.reason,'HEADER_TOGGLE_CONFIRMED');
+  await page.locator('#table').evaluate(e=>{e.__vue__.bodyColumns[1].collapseCols=[];});
+  r=await call({label:'Total',tooltip:'展开',click:true,allowCollapseMetadata:true,before,expected:after});assert.equal(r.reason,'HEADER_TOOL_NOT_UNIQUE');
+  assert.equal(await page.locator('#table').evaluate(e=>e.getClicks()),4);
+ }finally{if(session)await session.stop();else await browser.close();}
+});

@@ -24,3 +24,7 @@ Status: PARTIAL — historical real-page evidence covers environment/identity bi
 - `canvas.cjs` exports `inspectCanvas(page, plan, checkBinding)`. Bounded geometry, known column metadata, native or self-drawn scrolling, strict column/row identity and explicit link-click verification (see the controls/Canvas contract). Explicit dimension identity comparisons run locally; no business row or metric value is returned. Real evidence covers horizontal/vertical scrolling, one explicit row/column and one delegated drill entry, not general business correctness.
 - Local `config/ui-control-recipes.json` is ignored by Git. Reuse only paths matching their evidence status and applicable page; runtime expected values are supplied by AI. Failed paths are not executable recipes.
 - Run `node --test skills/ui-automation/candidates/controls.test.cjs skills/ui-automation/candidates/canvas.test.cjs skills/ui-automation/candidates/navigation.test.cjs skills/ui-automation/tools/session.test.cjs` for unit regression. Add `skills/ui-automation/candidates/controls-canvas.browser.test.cjs` for two separately launched, synthetic-only Chromium integration tests covering controls, Canvas and real Playwright hierarchical navigation (existing Playwright/Chrome dependency required; no real user browser session).
+
+### OPT-01~05 补充候选
+
+沿用controls.cjs的interact入口；notice、calendar有单一真实灰度样本（同页提示及跨月区间），options/完整可见列表回读、DOM hover、多层弹窗仅合成验收，复杂条件实际入口受阻。具体契约与限制见controls-and-canvas.md。不得将合成PASS当作真实业务PASS。新增opt-controls.browser.test.cjs。

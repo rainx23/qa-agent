@@ -31,6 +31,10 @@ QA Agent 将需求理解、测试设计、开发变更分析、数据核验、�
 
 **编号代表能力分类，不代表必须依次执行的流水线。** 所有能力均可按当前任务独立触发：普通需求分析只需要 P1；开发提测分析走 P2；只有存在真实数据验证目标时才按需调用 P3；P4 是可选知识辅助；P5 可以独立开展接口自动化，无需先完成 P1–P4。
 
+### UI 自动化（独立试用能力）
+
+明确要求“使用 UI 自动化执行指定需求的正式测试用例”时，读取 [UI Automation Skill](skills/ui-automation/SKILL.md)，按目标环境及账号授权执行、记录实际结果、断点和证据并生成报告。已具备部分真实页面执行及归档证据；跨模块、日常模型和正式数据安全验收仍待完成。仅在符合准入条件的环境使用，不自动接管 P1–P5，不把试用等同于全面替代人工测试。
+
 ## 3. 整体架构与工作方式
 
 ```text
@@ -255,7 +259,7 @@ output/api-automation/
 在仓库根目录使用 Python 3.11+ 执行自动化测试（P4 `knowledge-management` 当前为纯规则文档，暂无独立单元测试脚本）：
 
 ```powershell
-# 一键运行全仓全部 Skill 单元测试（PowerShell）
+# 一键运行既有 P1/P2/P3/P5 Python 单元测试（PowerShell）
 Get-ChildItem skills\*\tests -Directory | ForEach-Object {
     python -B -m unittest discover -s $_.FullName -p "test_*.py"
 }
@@ -272,6 +276,11 @@ python -B -m unittest discover -s skills/sql-design/tests -p "test_*.py"
 
 # P5：接口自动化工具
 python -B -m unittest discover -s skills/api-autotesting/tests -p "test_*.py"
+
+# UI：需要本地 Node.js、Playwright 和用于隔离测试的 Chrome
+$uiTests = @(Get-ChildItem skills/ui-automation -Recurse -Filter '*.test.cjs' | ForEach-Object FullName)
+node --test --test-concurrency=1 $uiTests
+python -B -m unittest discover -s skills/ui-automation/tools -p 'test_archive_execution.py'
 ```
 
 这些测试只证明对应自动化测试覆盖范围内的工程行为。实际交付还必须严格区分以下五个状态层：

@@ -213,6 +213,40 @@ test('rendered Canvas owner and column geometry', {timeout:25000},async()=>{
   assert.equal(edge.reason,'SCROLL_AT_EDGE');assert.equal(edge.canvas.actions,0);
   const wrong=await session.command({action:'canvas-probe',plan:{...scroll,wheelSelector:'canvas'}});
   assert.equal(wrong.reason,'WHEEL_OWNER_UNCONFIRMED');
+  // Center overlay: only another independently hit-tested board point may receive wheel.
+  await page.locator('#table').evaluate(e=>{
+   const overlay=document.createElement('div');overlay.id='wheel-center-overlay';
+   overlay.style.cssText='position:absolute;left:40%;top:40%;width:20%;height:20%;z-index:5';
+   e.append(overlay);
+  });
+  const offCenter=await session.command({action:'canvas-probe',plan:scroll});
+  assert.equal(offCenter.reason,'SCROLL_CONFIRMED',JSON.stringify(offCenter));assert.equal(offCenter.canvas.rendered.offsetX,60);
+  await page.locator('#wheel-center-overlay').evaluate(e=>{e.style.inset='0';e.style.width='100%';e.style.height='100%';});
+  const occluded=await session.command({action:'canvas-probe',plan:{...scroll,scroll:{axis:'x',delta:-60}}});
+  assert.equal(occluded.reason,'WHEEL_HIT_UNCONFIRMED');assert.equal(occluded.canvas.actions,0);
+  await page.locator('#wheel-center-overlay').evaluate(e=>e.remove());
+  const restored=await session.command({action:'canvas-probe',plan:{...scroll,scroll:{axis:'x',delta:-60}}});
+  assert.equal(restored.reason,'SCROLL_CONFIRMED');assert.equal(restored.canvas.rendered.offsetX,0);
+  const caps=await session.command({action:'canvas-probe',plan:{...plan,scan:false,column:undefined,capabilityProbe:true}});
+  assert.equal(caps.reason,'TABLE_CAPABILITIES_OBSERVED');assert.equal(caps.canvas.capabilities.selectionColumns,0);
+  await page.locator('#table').evaluate(e=>{
+   const vm=e.__vue__,board=e.querySelector('#wheel-board'),op=vm.$refs.operate;
+   vm.style={padding:4};vm.bodyCellInfo[0].metric=[{x:3,y:4,width:12,height:10,tooltip:{content:'PRIVATE_TOOLTIP_CANARY'}}];
+   op.showTooltip=false;op.tooltipContent='';
+   const popup=document.createElement('div');popup.id='sample-tooltip';popup.hidden=true;document.body.append(popup);
+   board.addEventListener('mousemove',ev=>{
+    const r=board.getBoundingClientRect(),x=ev.clientX-r.left,y=ev.clientY-r.top;
+    if(x>37&&x<49&&y>24&&y<34){
+     op.currentCellInfo={box:'body',index:0,col:vm.bodyColumns[1],target:{...vm.bodyCellInfo[0].metric[0],x:37,y:24}};
+     op.showTooltip=true;op.tooltipContent='PRIVATE_TOOLTIP_CANARY';popup.hidden=false;popup.textContent=op.tooltipContent;
+    }
+   });
+  });
+  const tooltip=await session.command({action:'canvas-probe',plan:{...plan,scan:false,column:undefined,wheelSelector:'#wheel-board',cellTooltip:{label:'B',sample:true,hover:true,popupSelector:'#sample-tooltip'}}});
+  assert.equal(tooltip.reason,'CELL_TOOLTIP_CONFIRMED',JSON.stringify(tooltip));assert.ok(!JSON.stringify(tooltip).includes('PRIVATE_TOOLTIP_CANARY'));
+  const sampleTooltip=await session.command({action:'canvas-probe',plan:{...plan,scan:false,column:undefined,wheelSelector:'#wheel-board',cellTooltip:{sample:true,hover:false}}});
+  assert.equal(sampleTooltip.reason,'CELL_TOOLTIP_TARGET_CONFIRMED');assert.equal(sampleTooltip.canvas.columnIndex,1);
+  await page.locator('#sample-tooltip').evaluate(e=>e.remove());
   // Explicit link hit must be rechecked by the actual mouse hover, not a cell midpoint.
   await page.locator('#table').evaluate(e=>{
    const vm=e.__vue__,board=e.querySelector('#wheel-board'),operate=vm.$refs.operate;

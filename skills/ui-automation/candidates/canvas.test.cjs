@@ -125,3 +125,12 @@ test('non-dimension column is not used to read row data',()=>{
  Object.defineProperty(vm,'data',{get(){throw Error('MUST_NOT_READ_ROWS')}});
  assert.equal(inspectCanvasElement(c,rowPlan).reason,'ROW_IDENTITY_COLUMN_NOT_CONFIRMED');
 });
+
+
+test('column group observes exact configured children and actual adjacency without row data',()=>{
+ const {c,vm}=renderedFixture();vm.bodyColumns[0].key='parent';vm.bodyColumns[0].collapseCols=['child','hidden'];vm.bodyColumns[1].key='child';vm.bodyColumns[2].key='other';
+ const opts={labels:['A','B'],scan:false,rendered:true,columnGroup:{parent:'A',visibleChildren:['B'],configuredCount:2}};
+ let r=inspectCanvasElement(c,opts);assert.equal(r.reason,'COLUMN_GROUP_OBSERVED');assert.equal(r.group.membership,true);assert.equal(r.group.adjacent,true);assert.deepEqual(r.group.childIndices,[1]);assert.ok(!JSON.stringify(r).includes('hidden'));
+ vm.bodyColumns[0].collapseCols=['other','hidden'];r=inspectCanvasElement(c,opts);assert.equal(r.group.membership,false);assert.equal(r.group.adjacent,false);
+ vm.bodyColumns[0].collapseCols=['other','hidden'];r=inspectCanvasElement(c,{...opts,columnGroup:{parent:'A',visibleChildren:['Other'],configuredCount:2}});assert.equal(r.group.membership,true);assert.equal(r.group.adjacent,false);
+});

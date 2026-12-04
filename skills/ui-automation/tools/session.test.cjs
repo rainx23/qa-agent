@@ -181,3 +181,11 @@ test('close resolving while still connected is not verified detach',async()=>{
  assert.equal(out.at(-1).reason,'DETACH_UNVERIFIED');
  assert.equal(out.at(-1).connected,true);
 });
+
+test('live adapter replies use the same bounded projection as journal receipts',async()=>{
+ const f=fixture(async()=>async()=>({status:'READY',reason:'TARGET_CONFIRMED',actions:1,raw:'PRIVATE_RAW',trace:[{state:'READY',label:'PRIVATE_LABEL'}]}));
+ await f.s.start();await f.s.command({action:'bind',binding:f.binding});
+ await f.s.command({action:'reload-capability',name:'navigation',sha256:'a'.repeat(64)});
+ const r=await f.s.command({action:'navigate',plan:{}});
+ assert.equal(r.status,'READY');assert.equal(r.navigation.actions,1);assert.ok(!JSON.stringify(r).includes('PRIVATE_'));await f.s.stop();
+});

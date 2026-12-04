@@ -5,6 +5,7 @@ const { navigate } = require('../candidates/navigation.cjs');
 const { interact } = require('../candidates/controls.cjs');
 const { inspectCanvas } = require('../candidates/canvas.cjs');
 const fs=require('node:fs'),crypto=require('node:crypto');
+const {projectReceipt}=require('./receipt-evidence.cjs');
 // Only explicit, tested revisions of these project-owned modules can be loaded.
 const modulePaths=Object.freeze({
  navigation:['../candidates/navigation.cjs','navigate'],
@@ -29,8 +30,15 @@ const str = (s,n=300) => typeof s==='string' && s.trim().length>0 && s.length<=n
 const marker = m => m && str(m.selector) && ((str(m.text,120)&&m.value===undefined)||(str(m.value,120)&&m.text===undefined));
 const envMarkers = b => Array.isArray(b.environment)?b.environment:[b.environment];
 const originOK = s => {try{return str(s)&&['https:','http:'].includes(new URL(s).protocol)&&new URL(s).origin===s}catch{return false}};
-function createSession({connect, runNavigation=navigate, loadCapability=reloadCapability}) {
+// Exact, public structural vocabulary. Format/regex filtering of arbitrary
+// page-derived class names or custom tag names is not a privacy boundary.
+const structureVocabulary=Object.freeze({
+  tags:['a','article','aside','button','canvas','div','fieldset','form','h1','h2','h3','header','i','img','input','label','li','main','nav','ol','option','p','section','select','span','table','tbody','td','textarea','th','thead','tr','ul'],
+  classes:['el-button','el-input','el-input__inner','el-input__suffix','el-select','el-select-dropdown','el-select-dropdown__item','el-select__caret','el-checkbox','el-checkbox__input','el-checkbox__label','el-radio','el-radio__input','el-radio__label','el-dialog','el-dialog__wrapper','el-dialog__title','el-message-box','el-message','el-message--success','el-message--error','el-message--warning','el-popover','el-dropdown','el-dropdown-menu','el-dropdown-menu__item','el-tabs','el-tabs__item','el-form','el-form-item','el-form-item__label','el-date-editor','el-date-picker','el-date-range-picker','el-date-table','el-range-input','el-picker-panel','el-pagination','el-table','el-tag','el-tooltip','is-active','is-selected','selected','is-disabled','is-checked','is-indeterminate','is-expanded','is-opened','is-start','is-end','available','disabled','prev-month','next-month','start-date','end-date','active','readonly']
+});
+function createSession({connect, runNavigation=navigate, loadCapability=reloadCapability, leaseRoot}) {
   const capabilities={navigation:runNavigation,controls:interact,canvas:inspectCanvas};
+  let lease,leaseId;
   let browser, page, binding, attempts=0, seq=0, stopped=false, started=false, detachVerified=false;
   const alive=()=>!!browser && browser.isConnected();
   const state=()=>({seq:++seq,connect_attempts:attempts,connected:alive(),bound:alive()&&!!binding&&!!page&&!page.isClosed(),pid:process.pid});
@@ -55,6 +63,23 @@ function createSession({connect, runNavigation=navigate, loadCapability=reloadCa
     for(const m of envMarkers(b))if(!await matches(p,m))return false;
     return await matches(p,b.identity);
   }
+  async function acquirePage(p){
+    if(!leaseRoot)return true; // isolated programmatic fixtures; CLI always supplies a root
+    if(lease)return page===p;
+    let cdp;
+    try{
+      cdp=await p.context().newCDPSession(p);
+      const info=await cdp.send('Target.getTargetInfo');
+      const target=info?.targetInfo?.targetId;
+      if(typeof target!=='string'||!target.length)return false;
+      const fs=require('node:fs'),path=require('node:path');
+      fs.mkdirSync(leaseRoot,{recursive:true});
+      const hash=crypto.createHash('sha256').update(target).digest('hex');
+      lease=require('./exclusive-lock.cjs').acquireLock(path.join(leaseRoot,hash+'.lock'),{recover:true,kind:'PAGE'});
+      leaseId=hash;return true;
+    }catch{return false;}
+    finally{if(cdp)await cdp.detach().catch(()=>{});}
+  }
   async function command(c){
     try{
       if(stopped)return reply('BLOCKED','STOPPED');
@@ -77,11 +102,12 @@ function createSession({connect, runNavigation=navigate, loadCapability=reloadCa
           for(const label of labels){
             const l=p.getByText(label,{exact:true}).filter({visible:true});
             const n=await l.count();
-            const structures=n>0&&n<=3?await l.evaluateAll(es=>es.map(e=>{
+            const structures=n>0&&n<=3?await l.evaluateAll((es,v)=>es.map(e=>{
               const chain=[];for(let i=0;e&&i<4;i++,e=e.parentElement){
-                chain.push({tag:e.tagName.toLowerCase(),classes:Array.from(e.classList).filter(x=>/^[A-Za-z_][A-Za-z0-9_-]{0,45}$/.test(x)&&!/\d{4,}/.test(x)).slice(0,5),selected:e.getAttribute('aria-selected')==='true'||e.getAttribute('aria-checked')==='true'});
+                const tag=e.tagName.toLowerCase();
+                chain.push({tag:v.tags.includes(tag)?tag:'other',classes:v.classes.filter(x=>e.classList.contains(x)).slice(0,5),selected:e.getAttribute('aria-selected')==='true'||e.getAttribute('aria-checked')==='true'});
               }return chain;
-            })):[];hits.push({count:n,structures});
+            }),structureVocabulary):[];hits.push({count:n,structures});
           }
           const valueHits=[];for(const m of values)valueHits.push({count:await valueCount(p,m)});
           found.push({hits,valueHits});
@@ -119,6 +145,7 @@ function createSession({connect, runNavigation=navigate, loadCapability=reloadCa
           if(eligible.length>1)break;
         }
         if(eligible.length!==1)return reply('BLOCKED',eligible.length?'TARGET_NOT_UNIQUE':'TARGET_NOT_FOUND',{matches:eligible.length});
+        if(!await acquirePage(eligible[0].page))return reply('BLOCKED','PAGE_LEASE_UNAVAILABLE');
         page=eligible[0].page;
         binding={origin:eligible[0].origin,environment,identity:eligible[0].identity};
         return reply('READY','TARGET_BOUND',{matches:1,environment_markers:environment.length,page_markers:pageMarkers.length,identity_matches:1});
@@ -134,6 +161,7 @@ function createSession({connect, runNavigation=navigate, loadCapability=reloadCa
           if(await valid(p,b))eligible.push(p);
         }
         if(eligible.length!==1)return reply('BLOCKED','TARGET_NOT_UNIQUE',{matches:eligible.length});
+        if(!await acquirePage(eligible[0]))return reply('BLOCKED','PAGE_LEASE_UNAVAILABLE');
         page=eligible[0];binding=b;
         return reply('READY','TARGET_BOUND',{matches:1});
       }
@@ -151,7 +179,7 @@ function createSession({connect, runNavigation=navigate, loadCapability=reloadCa
         if(!c.plan||typeof c.plan!=='object')return reply('BLOCKED','INVALID_PLAN');
         const r=await capabilities.navigation(page,{...c.plan,origin:binding.origin,identity:binding.identity},()=>valid(page,binding));
         if(!await valid(page,binding))return reply('BLOCKED','BINDING_CHANGED_AFTER_ACTION',{actions:r.actions});
-        return reply(r.status,r.reason,{navigation:r});
+        return reply(r.status,r.reason,{navigation:projectReceipt(r)});
       }
       if(c.action==='control-probe'){
         if(!page||!binding)return reply('BLOCKED','TARGET_NOT_BOUND');
@@ -161,13 +189,13 @@ function createSession({connect, runNavigation=navigate, loadCapability=reloadCa
         for(const selector of c.selectors){
           const l=page.locator(selector).filter({visible:true});
           const count=await l.count();
-          const structures=count>0&&count<=8?await l.evaluateAll(es=>es.map(e=>({
-            tag:e.tagName.toLowerCase(),
-            classes:Array.from(e.classList).filter(x=>/^[A-Za-z_][A-Za-z0-9_-]{0,45}$/.test(x)&&!/\d{4,}/.test(x)).slice(0,6),
+          const structures=count>0&&count<=8?await l.evaluateAll((es,v)=>es.map(e=>({
+            tag:v.tags.includes(e.tagName.toLowerCase())?e.tagName.toLowerCase():'other',
+            classes:v.classes.filter(x=>e.classList.contains(x)).slice(0,6),
             readonly:e.hasAttribute('readonly'),
             disabled:!!e.closest('[disabled],.is-disabled,[aria-disabled="true"]'),
             expanded:e.getAttribute('aria-expanded')==='true'
-          }))):[];
+          })),structureVocabulary):[];
           hits.push({count,structures});
         }
         if(!await valid(page,binding))return reply('BLOCKED','BINDING_CHANGED');
@@ -177,14 +205,14 @@ function createSession({connect, runNavigation=navigate, loadCapability=reloadCa
         if(!page||!binding)return reply('BLOCKED','TARGET_NOT_BOUND');
         if(!await valid(page,binding))return reply('BLOCKED','BINDING_CHANGED');
         const r=await capabilities.canvas(page,c.plan,()=>valid(page,binding));
-        return reply(r.status,r.reason,{canvas:r});
+        return reply(r.status,r.reason,{canvas:projectReceipt(r)});
       }
       if(c.action==='interact'){
         if(!page||!binding)return reply('BLOCKED','TARGET_NOT_BOUND');
         if(!await valid(page,binding))return reply('BLOCKED','BINDING_CHANGED');
         const r=await capabilities.controls(page,c.plan,()=>valid(page,binding));
         if(!await valid(page,binding))return reply('BLOCKED','BINDING_CHANGED_AFTER_ACTION',{actions:r.actions});
-        return reply(r.status,r.reason,{interaction:r});
+        return reply(r.status,r.reason,{interaction:projectReceipt(r)});
       }
       return reply('BLOCKED','UNKNOWN_COMMAND');
     }catch{return reply('BLOCKED','ACTION_OR_STATE_ERROR');}
@@ -195,12 +223,14 @@ function createSession({connect, runNavigation=navigate, loadCapability=reloadCa
     binding=undefined;
     if(browser){try{await browser.close()}catch{return reply('BLOCKED','DETACH_UNVERIFIED')}}
     if(alive())return reply('BLOCKED','DETACH_UNVERIFIED');
+    if(lease){try{lease();lease=undefined;}catch{return reply('BLOCKED','PAGE_LEASE_RELEASE_UNVERIFIED');}}
     detachVerified=true;
     return reply('READY','STOPPED');
   }
-  return {start,command,stop};
+  const bindingFingerprint=async()=>{try{return binding&&await valid(page,binding)?crypto.createHash('sha256').update(JSON.stringify(leaseId?{binding,leaseId}:binding)).digest('hex'):null;}catch{return null;}};
+  return {start,command,stop,bindingFingerprint,localReceipt:r=>reply(r.status,r.reason,r)};
 }
-async function runLines(session,input,emit){
+async function runLines(session,input,emit,journal){
   let ok=false, final;
   try{
     const initial=await session.start();emit(initial);
@@ -208,7 +238,8 @@ async function runLines(session,input,emit){
       for await(const line of input){
         let c;try{c=JSON.parse(line)}catch{emit(await session.command(null));continue}
         if(c?.action==='stop')break;
-        emit(await session.command(c));
+        const r=await (journal?journal.dispatch(session,c):session.command(c));
+        emit(r.seq===undefined?session.localReceipt(r):r);
       }
       ok=true;
     }
